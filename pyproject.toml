@@ -1,6 +1,6 @@
 [project]
 name = "direction-verb-extraction"
-version = "0.1.0"
+version = "0.0.1"
 description = "Direction verb extraction pipeline"
 requires-python = ">=3.11,<3.12"
 
