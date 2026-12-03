@@ -197,9 +197,11 @@ python pipeline.py --config path/to/your_pipeline.json5 --corpus-type localizati
 离线审查脚本**不调用模型、不修改输入文件**，更多参数见 [`analyze_tools/README.md`](analyze_tools/README.md)（下例中的 `run_a.jsonl`、`run_b.jsonl`、`old.jsonl` 均为用户自备的本地输入，`new.jsonl` / `new.csv` 为输出）：
 
 ```bash
-# 导出逐词判定 / 句对 CSV
+# 导出逐词判定 / 句对 / annotate / evaluate CSV（均可加 --limit N 限制前 N 条记录）
 python analyze_tools/extract/export_extract_verdicts_csv.py results/location_corpus.jsonl
-python analyze_tools/replace/export_replace_pairs_csv.py results/location_pairs.jsonl
+python analyze_tools/replace/export_replace_pairs_csv.py results/location_pairs.jsonl --limit 100
+python analyze_tools/annotate/export_annotate_results_csv.py run_a.jsonl --limit 100
+python analyze_tools/evaluate/export_evaluate_details_csv.py model-a.details.jsonl --limit 100
 
 # 对比两次运行结果（--output-dir 必须尚不存在）
 python analyze_tools/extract/compare_extract_verdicts.py run_a.jsonl run_b.jsonl --output-dir analyze_results/extract_check
@@ -238,7 +240,7 @@ python -m annotate.spatial_agents --list
 │   ├── localization/               # 方位词词表、匹配/替换规则、特征/图式/判定表与示例
 │   └── direction/                  # 趋向动词词表、匹配规则及当前空骨架配置
 ├── system_prompt/                  # 各阶段提示词模板（维护索引见 system_prompt/README.md）
-├── analyze_tools/                  # extract / replace / annotate 离线 CSV 导出与对比工具
+├── analyze_tools/                  # extract / replace / annotate / evaluate 离线 CSV 导出与对比工具
 └── LOCAL_MODEL_SERVICE.md          # extract / replace 本地推理服务自动启停说明
 ```
 

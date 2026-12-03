@@ -229,7 +229,9 @@ python analyze_tools/extract/compare_extract_verdicts.py \
 - 空文件或没有任何 verdict 的输入会成功写出仅含表头的 CSV（退出码 0）；
 - 目标物、参照物、动词来自 `localization_grounding.candidates[]`，按 `verdict.index == candidate.index` 对应；
 - 同时导出 `方位词字符偏移`，供比较脚本稳定对齐；
-- 一行对应一个方位词判定，同一句可能有多行。
+- 一行对应一个方位词判定，同一句可能有多行；
+- `--limit X` 只导出输入中的前 X 条语料（按 JSONL 记录计，不按 CSV 行计；空行不计数），
+  达到上限后不再读取后续行；`--limit 0` 只写表头。
 
 ### 输出列
 
@@ -272,6 +274,11 @@ python analyze_tools/extract/export_extract_verdicts_csv.py \
 python analyze_tools/extract/export_extract_verdicts_csv.py \
   results/extract_result/location_corpus_with_locative_split_20261031.jsonl \
   --out analyze_results/extract_verdicts.csv --overwrite
+
+# 只导出前 100 条语料（按 JSONL 记录计；一条语料可能写出多行）
+python analyze_tools/extract/export_extract_verdicts_csv.py \
+  results/extract_result/location_corpus_with_locative_split_20261031.jsonl \
+  --limit 100
 ```
 
 ### 参数
@@ -281,6 +288,7 @@ python analyze_tools/extract/export_extract_verdicts_csv.py \
 | `input` | 可选，筛选结果 JSONL；省略时自动选最新一份 |
 | `-o, --out PATH` | 输出 CSV 路径；默认与输入同目录同名加 `.screening_verdicts.csv` |
 | `--overwrite` | 允许覆盖已存在的输出文件 |
+| `--limit X` | 只导出前 X 条语料（按 JSONL 记录计，空行不计数）；`0` 只写表头；默认全部 |
 | `--progress-every N` | 每读取多少行打印一次进度，默认 50000；`0` 关闭 |
 
 ### 退出码

@@ -32,7 +32,11 @@ CSV 行。CSV 同时写出方位词在拼接原句中的字符偏移，供比较
     .venv/bin/python analyze_tools/extract/export_extract_verdicts_csv.py
     .venv/bin/python analyze_tools/extract/export_extract_verdicts_csv.py \
         results/extract_result/location_corpus_with_locative_split_20261031.jsonl
+    .venv/bin/python analyze_tools/extract/export_extract_verdicts_csv.py --limit 100
     ./analyze_tools/extract/export_extract_verdicts_csv.py
+
+``--limit X`` 只导出输入中的前 X 条语料（按 JSONL 记录计，不按 CSV 行计；一条语料
+可能写出多行判定）。空行不计入 X，达到上限后不再读取后续行；``--limit 0`` 只写表头。
 
 默认输出到输入文件旁：
     results/extract_result/location_corpus_with_locative_split_20261031.screening_verdicts.csv
@@ -91,6 +95,16 @@ CSV_COLUMNS = [
     "严格状态",
     "整句准入",
 ]
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"需要整数，收到 {value!r}") from None
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"不能为负数，收到 {parsed}")
+    return parsed
 
 
 def default_output_path(input_path: str | Path) -> Path:
@@ -290,14 +304,20 @@ def export_jsonl_to_csv(
     output_path: str | Path,
     *,
     overwrite: bool = False,
+    limit: int | None = None,
     progress_every: int = 50_000,
     progress_stream=None,
 ) -> dict[str, Any]:
     """流式读取 JSONL 并写出 CSV，返回统计信息。
 
+    ``limit`` 限制处理的语料条数（按 JSONL 记录计，空行不计数）；``None`` 表示全部，
+    ``0`` 只写表头。达到上限后立即停止读取，不再校验后续行。
+
     大文件不整体读入内存；输出先写同目录临时文件，成功后再原子替换，异常时不会留下
     半份 CSV，也不会破坏已有输出。
     """
+    if limit is not None and limit < 0:
+        raise ValueError(f"limit 不能为负数，收到 {limit}")
     source = Path(input_path)
     target = Path(output_path)
     if not source.is_file():
@@ -321,6 +341,8 @@ def export_jsonl_to_csv(
             writer.writeheader()
             with source.open("r", encoding="utf-8") as source_handle:
                 for line_no, line in enumerate(source_handle, 1):
+                    if limit is not None and stats["records"] >= limit:
+                        break
                     if not line.strip():
                         stats["blank_lines"] += 1
                         continue
@@ -407,6 +429,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的输出 CSV")
     parser.add_argument(
+        "--limit",
+        type=_non_negative_int,
+        default=None,
+        metavar="X",
+        help="只导出前 X 条语料（按 JSONL 记录计，空行不计数）；0 表示只写表头（默认全部）",
+    )
+    parser.add_argument(
         "--progress-every",
         type=int,
         default=50_000,
@@ -424,6 +453,7 @@ def main(argv: list[str] | None = None) -> int:
             source,
             target,
             overwrite=args.overwrite,
+            limit=args.limit,
             progress_every=max(0, args.progress_every),
         )
     except (FileNotFoundError, FileExistsError, ValueError) as exc:

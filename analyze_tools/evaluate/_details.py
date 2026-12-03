@@ -274,7 +274,11 @@ def _route(
 
 
 def detail_row(
-    record: dict[str, Any], *, source: Path, line_no: int
+    record: dict[str, Any],
+    *,
+    source: Path,
+    line_no: int,
+    allow_unscorable_reference: bool = False,
 ) -> DetailRow:
     _reject_non_details(record, source, line_no)
     step, mode, allow_lookup, corpus_type = _route(record, source, line_no)
@@ -289,12 +293,16 @@ def detail_row(
 
     reference = record.get("reference")
     if reference not in common.BINARY_LABELS:
-        _fail(
-            source,
-            line_no,
-            f"reference 只能是 same/different，实际是 {reference!r}；"
-            "evaluate 只评测二分类参考标签",
-        )
+        if not allow_unscorable_reference:
+            _fail(
+                source,
+                line_no,
+                f"reference 只能是 same/different，实际是 {reference!r}；"
+                "evaluate 只评测二分类参考标签",
+            )
+        # 汇总工具需要把“缺失/非法 reference”单独计为不可评分，而不是让整份
+        # details 失败；其他比较工具保持默认严格校验。
+        reference = ""
 
     same_meaning = _boolean(record, "same_meaning", source, line_no)
     correct = _boolean(record, "correct", source, line_no)
@@ -475,7 +483,14 @@ def load_details(
     label: str,
     progress_every: int = 50_000,
     progress_stream=None,
+    allow_unscorable_reference: bool = False,
 ) -> LoadedDetails:
+    """读取并校验 evaluate details。
+
+    ``allow_unscorable_reference=False``（默认）保持比较工具的严格口径：
+    reference 必须是 ``same`` / ``different``。汇总工具可传 ``True``，把缺失或
+    非法 reference 投影成空字符串并计为不可评分，不让整份文件失败。
+    """
     source = Path(path)
     if not source.is_file():
         raise FileNotFoundError(f"找不到输入文件：{source}")
@@ -523,7 +538,12 @@ def load_details(
                 source_files.add(common.normalize_source_path(row.input_file))
                 continue
 
-            row = detail_row(record, source=source, line_no=line_no)
+            row = detail_row(
+                record,
+                source=source,
+                line_no=line_no,
+                allow_unscorable_reference=allow_unscorable_reference,
+            )
             current_route = (row.step, row.mode, row.allow_lookup, row.corpus_type)
             if route is None:
                 route = current_route
@@ -552,7 +572,8 @@ def load_details(
             status_counts[row.status] += 1
             if row.prediction is None:
                 error_counts[row.error_kind or "unknown"] += 1
-            reference_counts[row.reference] += 1
+            if row.reference in common.BINARY_LABELS:
+                reference_counts[row.reference] += 1
             source_files.add(common.normalize_source_path(row.input_file))
 
             if progress_every and len(rows) % progress_every == 0:

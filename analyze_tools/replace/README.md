@@ -12,12 +12,17 @@
 python analyze_tools/replace/export_replace_pairs_csv.py results/new_replace_result_ds/replace-20261110.jsonl
 
 python analyze_tools/replace/export_replace_pairs_csv.py results/location_pairs.jsonl --out analyze_results/pairs.csv
+
+# 只导出前 100 条非空句对记录（一条记录一个 candidate_key，对应一行 CSV）
+python analyze_tools/replace/export_replace_pairs_csv.py results/location_pairs.jsonl --limit 100
 ```
 
 一行一个句对，保持输入顺序；同一句的不同替换词/位置各自成行，绝不展开继承的全部逐词 verdict。
 所有状态都保留，包括改写失败或未判定的句对，不只导出通过项。
 
 默认输出为输入文件旁的 `<输入名>.replace_pairs.csv`，UTF-8 BOM 编码，便于 Excel 打开。
+`--limit X` 只导出前 X 条非空 JSONL 句对记录，空行不计数；达到上限后不再解析或
+处理后续行，`--limit 0` 只写表头。
 
 ### CSV 列
 
@@ -61,10 +66,13 @@ CSV 读取支持超过标准库默认 128 KiB 的长字段（上限 `2^31-1` 字
 | `input` | 必填，replace JSONL |
 | `-o, --out PATH` | 可选输出 CSV |
 | `--overwrite` | 显式允许覆盖已有输出；不允许与输入是同一文件 |
+| `--limit X` | 只导出前 X 条非空句对记录（按 JSONL 记录计）；`0` 只写表头；默认全部 |
 | `--progress-every N` | 每 N 条句对显示进度，默认 50000，0 关闭 |
 
 成功返回 0；输入/输出错误返回 2。终端显示 A/B true、false、未判定数量及句对状态分布。
-流式写入临时文件，完整校验成功后发布；默认拒绝覆盖，后续行损坏也不会破坏已有 CSV。
+流式写入临时文件，选定范围完整校验成功后发布；默认拒绝覆盖，后续行损坏也不会破坏已有 CSV。
+达到 `--limit` 后不再读取/校验后续行，因此限额之外的重复 key、损坏等不会被发现；
+需要全量校验时不要加 `--limit`。
 为检查重复 key，会在内存保留 key 与首次行号，不把整条原始 JSONL 全量加载。
 
 ## 对比：compare_replace_pairs.py

@@ -9,8 +9,67 @@
 | 投票最终结果 | `python -m annotate --models <配置名...>` | 每条记录带 `voting` 块，`model_name="voting"` |
 | 各模型原始结果 | 同上，另存于 `<最终文件主名>.models/00_<模型>.jsonl` | 与单模型结果同形，可直接参与比较 |
 
-入口只读输入，使用 Python 标准库；`--help` 不加载 LTP/torch，也不读模型密钥。
-可直接执行脚本，也可用 `python -m analyze_tools.annotate.compare_annotate_results`。
+两个入口都只读输入，使用 Python 标准库；`--help` 不加载 LTP/torch，也不读模型密钥。
+可直接执行脚本，也可用 `python -m analyze_tools.annotate.<模块名>`。
+比较器只接受 JSONL；新导出器的 CSV 是审查视图，不能作为比较输入。
+
+## 导出：export_annotate_results_csv.py
+
+把正式图结果（单模型或投票汇总）拍平成一行一条记录的 CSV，供 Excel/人工审查。
+不加载 LTP/torch，不调用模型；保持输入顺序，不去重，不展开 `ballots` /
+`features` / `history` 等大字段。
+
+```bash
+# 默认输出 <输入名>.annotate_results.csv
+python analyze_tools/annotate/export_annotate_results_csv.py \
+    results/new_annotate_result_ds/small-test.jsonl
+
+# 只导出前 100 条记录（按非空 JSONL 记录计；一条记录一行）
+python analyze_tools/annotate/export_annotate_results_csv.py \
+    results/new_annotate_result_ds/small-test.jsonl --limit 100
+```
+
+默认输出为输入文件旁的 `<输入名>.annotate_results.csv`，UTF-8 BOM 编码。
+`--limit X` 按非空 JSONL 记录计数，空行不计数；达到上限后不再解析或处理后续行，
+`--limit 0` 只写表头。限额之外的内容不再读取或校验，因此混合 `annotation_mode`、
+混合投票/非投票记录、重复 `candidate_key`、后续损坏等不会被发现；需要全量校验时
+不要加 `--limit`。
+
+### CSV 列
+
+```text
+JSONL行号, candidate_key, 句子ID, 源文件, 原始行号, 记录类型, 模型, 标注图,
+原句, 替换句, 关注词a, 关注词b,
+最终结论, 同义判定, 判定理由, 最终状态, 失败原因,
+a图式, b图式, 是否准入, 需复核, 复核原因,
+投票状态, 获胜标签, 获胜模型, 投票不完整, 缺票模型, 无效票模型
+```
+
+字段口径：
+
+- **最终结论**：投票结果取 `voting.winner_label`；单模型结果按生产
+  `annotate.voting.ballot_label` 的同一套口径还原；没有结论写 `（无结论）`。
+- **同义判定**：`judgement.same_meaning` 原始三态，写 `true`/`false`/空串；
+  空串不表示 false。它只是原始字段，不能当作投票共识。
+- **是否准入 / 需复核 / 投票不完整**：三态布尔，写 `true`/`false`/空串；
+  空串不伪装成 false。
+- 图式、准入、复核原因来自记录；`synonym` 不写图式时对应列为空。
+- 投票列只对投票汇总结果有效；单模型结果没有 `voting` 块时留空。
+- 无候选的 `bad_record` / `alter_missed` 记录也各占一行，`candidate_key` 留空。
+
+### 参数
+
+| 参数 | 说明 |
+| --- | --- |
+| `input` | 必填，annotate 结果 JSONL；不自动发现文件 |
+| `-o, --out PATH` | 输出 CSV；默认 `<输入名>.annotate_results.csv` |
+| `--overwrite` | 允许覆盖已存在的输出文件 |
+| `--limit X` | 只导出前 X 条非空记录；`0` 只写表头；默认全部 |
+| `--progress-every N` | 每读取多少条记录打印进度，默认 50000；`0` 关闭 |
+
+成功返回 0；输入/输出错误、格式不符或记录损坏返回 2。
+输出先写同目录临时文件，成功后再原子发布；默认拒绝覆盖，后续行损坏也不会
+破坏已有 CSV。
 
 ## 对比：compare_annotate_results.py
 
@@ -114,6 +173,15 @@ python analyze_tools/annotate/compare_annotate_results.py run_a.jsonl run_b.json
 - `voting` 块状态、`voting_label` 或 `status=discarded` 互相矛盾；
 - 损坏 JSON、非对象行、混合投票/非投票记录、混合 `annotation_mode`。
 
-支持直接传 JSONL；**不接受** annotate 配套 `.csv`（只是拍平视图，缺少 voting 与完整记录）
-和 `.summary.json`（运行汇总，不是逐条结果）。各模型原始结果请传
+比较器支持直接传 JSONL；**不接受** annotate 配套 `.csv`、本目录新导出器生成的
+`.annotate_results.csv`（都是拍平视图，缺少 voting 与完整记录）和 `.summary.json`
+（运行汇总，不是逐条结果）。各模型原始结果请传
 `<最终文件主名>.models/*.jsonl` 里的具体文件，不要传目录或最终投票文件代替。
+
+## 测试
+
+```bash
+python -m unittest discover -s tests -p "test_export_annotate_results_csv.py" -v
+```
+
+专项测试只用临时文件和离线构造记录，不依赖实际大结果文件或模型配置。

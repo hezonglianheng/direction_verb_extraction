@@ -284,9 +284,16 @@ def _iter_csv(source: Path) -> Iterator[tuple[int, PairRow]]:
 
 
 def iter_pair_rows(
-    path: str | Path, *, progress_every: int = 50_000, progress_stream=None,
+    path: str | Path, *, limit: int | None = None,
+    progress_every: int = 50_000, progress_stream=None,
 ) -> Iterator[PairRow]:
-    """逐行读 JSONL 或本工具导出的 CSV；只为查重保留 key 与首次行号。"""
+    """逐行读 JSONL 或本工具导出的 CSV；只为查重保留 key 与首次行号。
+
+    ``limit`` 只产出前 ``limit`` 条非空句对记录；``None`` 表示全部，``0`` 表示
+    一条也不读，达到上限后不再读取/解析后续行。JSONL 与 CSV 都按句对记录计数。
+    """
+    if limit is not None and limit < 0:
+        raise ValueError(f"limit 不能为负数，收到 {limit}")
     source = Path(path)
     if not source.is_file():
         raise FileNotFoundError(f"找不到输入文件：{source}")
@@ -300,6 +307,8 @@ def iter_pair_rows(
         raise ValueError("progress_every 不能为负数")
     seen: dict[str, int] = {}
     with closing(iterator):
+        if limit == 0:
+            return
         for count, (line_no, row) in enumerate(iterator, 1):
             if row.key in seen:
                 raise ValueError(
@@ -310,6 +319,8 @@ def iter_pair_rows(
             yield row
             if progress_every and count % progress_every == 0:
                 print(f"{source.name}：已读取 {count} 条句对", file=progress_stream or sys.stderr, flush=True)
+            if limit is not None and count >= limit:
+                return
 
 
 def update_stats(stats: Counter[str], row: PairRow) -> None:
