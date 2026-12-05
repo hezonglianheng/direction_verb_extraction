@@ -103,6 +103,16 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 if __package__:
+    from .grounding_fields import (
+        GroundingFieldError,
+        candidate_by_index,
+        parse_requirements_json,
+        required_complete as required_complete_value,
+        requirements as role_requirements,
+        role_words,
+        roles_complete as roles_complete_value,
+        schema_version,
+    )
     from .verdict_status import (
         STRICT_EFFECTIVE,
         STRICT_STATES,
@@ -113,6 +123,16 @@ if __package__:
 else:
     # 直接执行脚本时 Python 只把脚本目录放进 sys.path；状态镜像与脚本同目录。
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from grounding_fields import (  # noqa: E402
+        GroundingFieldError,
+        candidate_by_index,
+        parse_requirements_json,
+        required_complete as required_complete_value,
+        requirements as role_requirements,
+        role_words,
+        roles_complete as roles_complete_value,
+        schema_version,
+    )
     from verdict_status import (  # noqa: E402
         STRICT_EFFECTIVE,
         STRICT_STATES,
@@ -145,6 +165,15 @@ CSV_COLUMNS = [
     "判定理由",
     "判定来源",
     "整句筛选状态",
+    # v2 角色迁移追加列；旧 CSV 不含这些列时仍可读。
+    "figure",
+    "ground",
+    "event",
+    "requirements",
+    "requirements_source",
+    "roles_complete",
+    "required_complete",
+    "extract_schema_version",
 ]
 # 只要求比较所必需的列；判定来源、判定理由、整句筛选状态缺失时按空串处理，
 # 避免旧版 CSV 仅因多/少一个展示列就无法比较。
@@ -206,6 +235,12 @@ DETAIL_COLUMNS = [
     "三元组是否变化",
     "左理由",
     "右理由",
+    "左角色齐全",
+    "左必填角色满足",
+    "右角色齐全",
+    "右必填角色满足",
+    "左schema版本",
+    "右schema版本",
 ]
 
 LOCATIVE_COLUMNS = [
@@ -288,6 +323,12 @@ class VerdictRow:
     record_status: str = ""
     strict_state: str | None = None
     strict_available: bool = False
+    roles: dict[str, str] | None = None
+    requirements: dict[str, bool] | None = None
+    requirements_source: str = ""
+    roles_complete: bool | None = None
+    required_complete: bool | None = None
+    schema_version: str = ""
 
     @property
     def triple(self) -> tuple[str, str, str]:
@@ -309,6 +350,18 @@ class VerdictRow:
     def complete(self) -> bool:
         """目标物、参照物、动词三者都不为空。"""
         return bool(self.target and self.reference and self.verb)
+
+    @property
+    def roles_complete_value(self) -> bool:
+        """三项角色齐全；无记录时按三项文本计算。"""
+        if self.roles_complete is not None:
+            return self.roles_complete
+        return self.complete
+
+    @property
+    def required_satisfied(self) -> bool | None:
+        """满足该规则显式 requirements；旧 CSV/无 candidate 时为 None。"""
+        return self.required_complete
 
     @property
     def verdict_text(self) -> str:
@@ -390,6 +443,26 @@ class Comparison:
         self.right_true, self.right_false, self.right_unknown = _state_counts(self.right)
         self.left_complete = sum(row.complete for row in self.left)
         self.right_complete = sum(row.complete for row in self.right)
+        self.left_roles_complete = sum(row.roles_complete_value for row in self.left)
+        self.right_roles_complete = sum(row.roles_complete_value for row in self.right)
+        self.left_required_complete = sum(
+            row.required_satisfied is True for row in self.left
+        )
+        self.right_required_complete = sum(
+            row.required_satisfied is True for row in self.right
+        )
+        self.left_required_incomplete = sum(
+            row.required_satisfied is False for row in self.left
+        )
+        self.right_required_incomplete = sum(
+            row.required_satisfied is False for row in self.right
+        )
+        self.left_required_unknown = sum(
+            row.required_satisfied is None for row in self.left
+        )
+        self.right_required_unknown = sum(
+            row.required_satisfied is None for row in self.right
+        )
 
         self.common = len(self.common_keys)
         self.only_left = len(self.only_left_keys)
@@ -783,6 +856,24 @@ class LoadedFile:
         return sum(row.complete for row in self.rows)
 
     @property
+    def roles_complete_count(self) -> int:
+        """三项角色文本齐全的判定数（旧口径）。"""
+        return sum(row.roles_complete_value for row in self.rows)
+
+    @property
+    def required_complete_count(self) -> int:
+        """满足显式/推导 requirements 的判定数。"""
+        return sum(row.required_satisfied is True for row in self.rows)
+
+    @property
+    def required_incomplete_count(self) -> int:
+        return sum(row.required_satisfied is False for row in self.rows)
+
+    @property
+    def required_unknown_count(self) -> int:
+        return sum(row.required_satisfied is None for row in self.rows)
+
+    @property
     def duplicate_groups(self) -> int:
         return sum(
             1 for count in Counter(row.base for row in self.rows).values() if count > 1
@@ -1008,6 +1099,12 @@ def _make_row(
     record_status: Any = "",
     strict_state: str | None = None,
     strict_available: bool = False,
+    roles: dict[str, str] | None = None,
+    requirements: dict[str, bool] | None = None,
+    requirements_source: str = "",
+    roles_complete: bool | None = None,
+    required_complete: bool | None = None,
+    schema_version: str = "",
 ) -> VerdictRow:
     source = _cell(source_file)
     text = sentence_text(sentence)
@@ -1015,6 +1112,15 @@ def _make_row(
     index = _cell(locative_index)
     offset = _offset_value(locative_offset)
     base = (source, text, loc, offset)
+    role_map = roles or {
+        "figure": _cell(target),
+        "ground": _cell(reference),
+        "event": _cell(verb),
+    }
+    if roles_complete is None:
+        roles_complete = all(role_map.get(name, "") for name in ("figure", "ground", "event"))
+    if required_complete is None and requirements is not None:
+        required_complete = required_complete_value(role_map, requirements)
     return VerdictRow(
         key=(*base, 0),
         base=base,
@@ -1036,6 +1142,12 @@ def _make_row(
         record_status=_cell(record_status) or _cell(status),
         strict_state=strict_state,
         strict_available=strict_available,
+        roles=role_map,
+        requirements=requirements,
+        requirements_source=_cell(requirements_source),
+        roles_complete=roles_complete,
+        required_complete=required_complete,
+        schema_version=_cell(schema_version),
     )
 
 
@@ -1184,6 +1296,91 @@ def read_csv_rows(
                             "source": verdict_source or None,
                         }
                     )
+
+                roles = {
+                    "figure": (
+                        _cell(raw.get("figure"))
+                        if "figure" in fieldnames
+                        else _cell(raw.get("目标物"))
+                    ),
+                    "ground": (
+                        _cell(raw.get("ground"))
+                        if "ground" in fieldnames
+                        else _cell(raw.get("参照物"))
+                    ),
+                    "event": (
+                        _cell(raw.get("event"))
+                        if "event" in fieldnames
+                        else _cell(raw.get("动词"))
+                    ),
+                }
+                for new_name, old_name in (
+                    ("figure", "目标物"),
+                    ("ground", "参照物"),
+                    ("event", "动词"),
+                ):
+                    if new_name not in fieldnames or old_name not in fieldnames:
+                        continue
+                    new_value = _cell(raw.get(new_name))
+                    old_value = _cell(raw.get(old_name))
+                    if new_value != old_value:
+                        raise ValueError(
+                            f"{source} 第 {reader.line_num} 行「{new_name}」与"
+                            f"「{old_name}」不一致：{new_value!r} != {old_value!r}"
+                        )
+                requirements = None
+                requirements_source = ""
+                if "requirements" in fieldnames:
+                    requirements = parse_requirements_json(raw.get("requirements"))
+                if "requirements_source" in fieldnames:
+                    requirements_source = _cell(raw.get("requirements_source"))
+                roles_complete = None
+                if "roles_complete" in fieldnames:
+                    roles_complete = _csv_bool(
+                        raw.get("roles_complete"),
+                        "roles_complete",
+                        source,
+                        reader.line_num,
+                    )
+                recomputed_roles_complete = roles_complete_value(roles)
+                if (
+                    roles_complete is not None
+                    and roles_complete != recomputed_roles_complete
+                ):
+                    raise ValueError(
+                        f"{source} 第 {reader.line_num} 行「roles_complete」与"
+                        f"角色列不一致：{roles_complete!r} != {recomputed_roles_complete!r}"
+                    )
+                required_complete = None
+                if "required_complete" in fieldnames:
+                    required_complete = _csv_bool(
+                        raw.get("required_complete"),
+                        "required_complete",
+                        source,
+                        reader.line_num,
+                    )
+                recomputed_required = required_complete_value(roles, requirements)
+                if required_complete is not None and requirements is None:
+                    raise ValueError(
+                        f"{source} 第 {reader.line_num} 行「required_complete」存在，"
+                        "但 requirements 缺失或为空，无法复算；请重新导出"
+                    )
+                if (
+                    required_complete is not None
+                    and recomputed_required is not None
+                    and required_complete != recomputed_required
+                ):
+                    raise ValueError(
+                        f"{source} 第 {reader.line_num} 行「required_complete」与"
+                        f"requirements/角色列不一致：{required_complete!r} != {recomputed_required!r}"
+                    )
+                if required_complete is None:
+                    required_complete = recomputed_required
+                csv_schema = (
+                    _cell(raw.get("extract_schema_version"))
+                    if "extract_schema_version" in fieldnames
+                    else ""
+                )
                 rows.append(
                     _make_row(
                         line_no=raw.get("JSONL行号"),
@@ -1192,9 +1389,9 @@ def read_csv_rows(
                         locative=raw.get("方位词"),
                         locative_index=raw.get("方位词下标"),
                         locative_offset=offset,
-                        target=raw.get("目标物"),
-                        reference=raw.get("参照物"),
-                        verb=raw.get("动词"),
+                        target=roles["figure"],
+                        reference=roles["ground"],
+                        verb=roles["event"],
                         verdict=verdict,
                         reason=raw.get("判定理由"),
                         status=raw.get("整句筛选状态"),
@@ -1204,6 +1401,12 @@ def read_csv_rows(
                         record_status=raw.get("整句筛选状态"),
                         strict_state=strict_state,
                         strict_available=strict_available,
+                        roles=roles,
+                        requirements=requirements,
+                        requirements_source=requirements_source,
+                        roles_complete=recomputed_roles_complete,
+                        required_complete=required_complete,
+                        schema_version=csv_schema,
                     )
                 )
                 _progress(progress_stream, progress_every, len(rows), "行判定")
@@ -1278,17 +1481,8 @@ def _jsonl_verdict_rows(
     candidates = grounding.get("candidates") if isinstance(grounding, dict) else None
     if not isinstance(candidates, list):
         candidates = []
-    try:
-        candidates_by_index = {
-            candidate["index"]: candidate
-            for candidate in candidates
-            if isinstance(candidate, dict) and "index" in candidate
-        }
-    except TypeError as exc:
-        raise ValueError(
-            f"{source} 第 {line_no} 行 candidate index 非法（不可哈希）：{exc}"
-        ) from exc
     record_status = record_screening_status(record)
+    record_schema = schema_version(record)
     for verdict in verdicts:
         if not isinstance(verdict, dict):
             continue
@@ -1312,13 +1506,15 @@ def _jsonl_verdict_rows(
             record.get("sentence"), index, verdict.get("word"), source, line_no
         )
         try:
-            candidate = candidates_by_index.get(index)
-        except TypeError as exc:
-            raise ValueError(
-                f"{source} 第 {line_no} 行 verdict index 非法（不可哈希）：{exc}"
-            ) from exc
+            candidate = candidate_by_index(
+                record, index, where=f"{source} 第 {line_no} 行 "
+            )
+        except GroundingFieldError as exc:
+            raise ValueError(f"{exc}") from exc
         if not isinstance(candidate, dict):
             candidate = {}
+        roles = role_words(candidate)
+        reqs, req_source = role_requirements(candidate, schema_version=record_schema)
         verdict_source = verdict.get("source")
         yield _make_row(
             line_no=line_no,
@@ -1327,9 +1523,9 @@ def _jsonl_verdict_rows(
             locative=verdict.get("word"),
             locative_index=index,
             locative_offset=offset,
-            target=_node_word(candidate.get("target")),
-            reference=_node_word(candidate.get("reference")),
-            verb=_node_word(candidate.get("verb")),
+            target=roles["figure"],
+            reference=roles["ground"],
+            verb=roles["event"],
             verdict=extractable_value,
             reason=verdict.get("reason"),
             status=record_status,
@@ -1339,6 +1535,12 @@ def _jsonl_verdict_rows(
             record_status=record_status,
             strict_state=strict_verdict_state(verdict),
             strict_available=True,
+            roles=roles,
+            requirements=reqs,
+            requirements_source=req_source or "",
+            roles_complete=roles_complete_value(roles),
+            required_complete=required_complete_value(roles, reqs),
+            schema_version=record_schema,
         )
 
 
@@ -1491,11 +1693,15 @@ def format_summary(comparison: Comparison, left_path: Path, right_path: Path) ->
         f"左侧: 判定={c.left_total} "
         f"(原始 true={c.left_true}, false={c.left_false}, unknown={c.left_unknown})，"
         f"严格={_format_strict_counts(c.left_strict_counts)}，"
-        f"完整三元组={c.left_complete}",
+        f"完整三元组={c.left_complete}，角色齐全={c.left_roles_complete}，"
+        f"必填满足={c.left_required_complete}，不满足={c.left_required_incomplete}，"
+        f"未知={c.left_required_unknown}",
         f"右侧: 判定={c.right_total} "
         f"(原始 true={c.right_true}, false={c.right_false}, unknown={c.right_unknown})，"
         f"严格={_format_strict_counts(c.right_strict_counts)}，"
-        f"完整三元组={c.right_complete}",
+        f"完整三元组={c.right_complete}，角色齐全={c.right_roles_complete}，"
+        f"必填满足={c.right_required_complete}，不满足={c.right_required_incomplete}，"
+        f"未知={c.right_required_unknown}",
         "",
         f"共同判定项: {c.common}；两侧并集（矩阵分母）: {c.union}",
         f"严格指标可用: {'是' if c.strict_available else '否（缺 strict 列，请重新导出）'}",
@@ -1696,6 +1902,28 @@ def _detail_row(comparison: Comparison, key: tuple, kind: str) -> dict[str, str]
         ),
         "左理由": left.reason if left else "",
         "右理由": right.reason if right else "",
+        "左角色齐全": (
+            ""
+            if left is None
+            else ("true" if left.roles_complete_value else "false")
+        ),
+        "左必填角色满足": (
+            ""
+            if left is None or left.required_satisfied is None
+            else ("true" if left.required_satisfied else "false")
+        ),
+        "右角色齐全": (
+            ""
+            if right is None
+            else ("true" if right.roles_complete_value else "false")
+        ),
+        "右必填角色满足": (
+            ""
+            if right is None or right.required_satisfied is None
+            else ("true" if right.required_satisfied else "false")
+        ),
+        "左schema版本": left.schema_version if left else "",
+        "右schema版本": right.schema_version if right else "",
     }
 
 
@@ -2097,6 +2325,8 @@ def format_overall_markdown(
                     ("有效判定 / 有效覆盖率", "严格 `true` + 严格 `false`", "剔除 `error`/`limit`/`no_llm` 后真正由模型判断过的词位数量及占比。"),
                     ("准入句 / 下游准入率", "整句状态为 `true` 或 `no_llm`", "整条原句没有报错和超限、且至少通过或未启用筛选，允许进入后续 `replace` / 标注的句子。"),
                     ("完整三元组", "`(target, reference, verb)` 均非空", "该词位的目标物、参照物、动词三个角色文本都提取出来了。"),
+                    ("角色齐全", "`figure/ground/event` 均非空", "新语料的三项角色文本都提取出来了；与“完整三元组”同义，只是使用新角色名。"),
+                    ("必填角色满足", "该候选 `requirements` 中为 true 的角色均非空", "只看该规则声明为必填的角色；event 为合法 null 时，仍可满足规则要求。缺失 requirements 记为未知，不算不合格。"),
                     ("同词位重复组（重复 base）", "`(源文件, 原句, 方位词, 字符偏移)` 重复", "同一文件里完全相同的“原句 + 词 + 位置”出现多次；跨文件只能按出现顺序第 1 对第 1 配对。"),
                     ("两侧并集", "`共同 + 仅左 + 仅右`", "两个文件各自找出的所有词位或句子的总集合，用来做整体一致率分母。"),
                 ]
@@ -2109,7 +2339,7 @@ def format_overall_markdown(
             "",
             "## 输入文件概览",
             "",
-            "- **这张表看什么**：确认每个输入文件包含多少条逐词判定、多少条完整三元组，以及文件内部是否存在重复词位。",
+            "- **这张表看什么**：确认每个输入文件包含多少条逐词判定、多少条完整三元组、多少条满足规则必填角色，以及文件内部是否存在重复词位。",
             "- **怎么读**：标签（如 `01_...`）是下文所有表格对文件的简称。",
             "",
         ]
@@ -2123,6 +2353,10 @@ def format_overall_markdown(
                 "格式",
                 "逐词判定数",
                 "完整三元组",
+                "角色齐全",
+                "必填满足",
+                "必填不满足",
+                "必填未知",
                 "同词位重复组",
             ],
             [
@@ -2133,11 +2367,15 @@ def format_overall_markdown(
                     "格式": item.fmt,
                     "逐词判定数": item.total,
                     "完整三元组": item.complete_count,
+                    "角色齐全": item.roles_complete_count,
+                    "必填满足": item.required_complete_count,
+                    "必填不满足": item.required_incomplete_count,
+                    "必填未知": item.required_unknown_count,
                     "同词位重复组": item.duplicate_groups,
                 }
                 for item in files
             ],
-            ["---", "---", "---", "---", "---:", "---:", "---:"],
+            ["---", "---", "---", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
         )
     )
     lines.extend(

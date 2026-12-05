@@ -1,19 +1,21 @@
 # extract 结果分析
 
-本目录的两个脚本只用于 **extract 原句筛选结果**，由原 `analyze_tools/` 下的脚本迁移而来。
-以下命令均从仓库根目录执行。
+本目录的两个脚本只用于 **extract 原句筛选结果**，由原 `analyze_tools/` 下的脚本迁移而来。以下命令均从仓库根目录执行。
 
 **不要用于 replace 句对。** 检测到 `pair_schema_version` 或 `pair_screening` 的 JSONL 会明确报错；
 句对请使用 [`../replace/`](../replace/README.md) 下的独立工具。旧版工具曾从句对中导出的逐词 CSV 已丢失替换侧信息，不能补救为句对 CSV，必须从原 replace JSONL 重新导出。
 
-迁移后仍保留原默认发现路径 `results/extract_result` 与原文件名规则，它们可能选到旧数据，
-**建议一律显式指定当前输入路径**。本次没有改变 extract 趋向动词的 grounding/角色完整性口径；以下说明针对方位词。
+脚本同时支持旧版 `target/reference/verb` 三元组和新版 `figure/ground/event` 角色。旧中文列
+`目标物/参照物/动词` 保留为展示兼容列，并分别映射到 `figure/ground/event`；新版 JSONL 不需要
+双写旧角色。迁移后仍保留原默认发现路径 `results/extract_result` 与原文件名规则，它们可能选到旧数据，
+**建议一律显式指定当前输入路径**。
 
 | 文件 | 用途 |
 | --- | --- |
 | `compare_extract_verdicts.py` | 对比 2 个或更多 extract 筛选结果，输出原始/严格/句级三层一致率、矩阵和明细 CSV |
 | `export_extract_verdicts_csv.py` | 从 extract 结果 JSONL 导出逐方位词判定及可复算严格状态的 CSV |
 | `verdict_status.py` | 纯标准库的逐词/整句状态镜像；与生产 `sentence_screening` 有 parity 测试 |
+| `grounding_fields.py` | 新旧角色（target/reference/verb ↔ figure/ground/event）与 requirements 的只读归一化 |
 
 ---
 
@@ -72,13 +74,20 @@ analyze_results/compare_verdicts/<YYYYmmdd_HHMMSS>/
 左extractable, 左grammatical, 左spatial_coherent,
 右extractable, 右grammatical, 右spatial_coherent,
 左逐词来源, 右逐词来源, 左整句状态, 右整句状态,
-三元组是否变化, 左理由, 右理由
+三元组是否变化, 左理由, 右理由,
+左角色齐全, 左必填角色满足, 右角色齐全, 右必填角色满足,
+左schema版本, 右schema版本
 ```
 
 `比较结果` 只反映原始 extractable 三态；`严格比较结果` 反映严格五态。
 `左/右extractable`、`左/右grammatical`、`左/右spatial_coherent` 写小写
 true/false/空串；JSONL 中的非布尔脏值会写成 `非布尔:<repr>`，不会按 Python
 真值伪装成 true/false。
+
+`目标物/参照物/动词` 是旧展示列，分别取自 `figure/ground/event`；新版的
+`event` 允许合法为空，因此“动词”为空不自动等于数据损坏。`左/右角色齐全` 表示三项
+角色文本是否都非空；`左/右必填角色满足` 只检查该候选 `requirements` 中为 true 的角色，
+空串表示旧 CSV 或没有 candidate、无法确定。
 
 行顺序为：共同相同/不同项（按左侧原始顺序）→ 仅左侧 → 仅右侧。CSV 使用 UTF-8 BOM，便于 Excel 直接打开。
 
@@ -87,8 +96,8 @@ true/false/空串；JSONL 中的非布尔脏值会写成 `非布尔:<repr>`，�
 包含：
 
 1. **输入文件与逐词状态分布**：编号、标签、路径、格式、逐词判定数、完整三元组数、
-   同词位重复组数，以及原始 true/false/unknown 与严格 true/false/error/limit/no_llm、
-   有效判定与覆盖率；
+   角色齐全数、必填满足/不满足/未知数、同词位重复组数，以及原始 true/false/unknown 与
+   严格 true/false/error/limit/no_llm、有效判定与覆盖率；
 2. **句级状态与下游准入表**（仅 JSONL）：句数、整句 true/false/error/limit/no_llm、
    准入句数与准入率；
 3. **两两对比：词级**：共同、并集、原始一致率、严格一致率、有效共同/有效相同/有效一致率、
@@ -136,6 +145,12 @@ true/false/空串；JSONL 中的非布尔脏值会写成 `非布尔:<repr>`，�
 `N/A（缺列，请重新导出）`，不把缺列伪装成生产 `error`。只出现其中一部分列属于
 导出损坏，直接报错。新版导出脚本会写全这四列及展示用的 `严格状态`、`整句准入`。
 
+角色迁移追加列（`figure/ground/event/requirements/...`）同样按“缺列即降级”处理：
+旧 CSV 没有这些列时，`必填角色满足` 记为未知；三项角色齐全仍可由旧
+`目标物/参照物/动词` 计算。新 CSV 中这些追加列可复算 completeness，但角色列和
+required 列不一致、或 `required_complete` 非空而 `requirements` 缺失/为空时会报错，
+不会静默择一。
+
 示例（数值仅示意格式，实际以当次并集分母为准）：
 
 ```text
@@ -153,9 +168,11 @@ base = (源文件, 原句, 方位词, 方位词字符偏移)
 key  = base + (同一 base 在该文件中按原始顺序出现的序号,)
 ```
 
-- 字符偏移是方位词在拼接原句中的起始位置，可由 token 列表 `sum(len(token) for token in tokens[:index])` 得到；重新分词不会改变它；
+- 字符偏移是方位词在最终 `sentence` token 列表中的起始位置，可由 `sum(len(token) for token in tokens[:index])` 得到；重新分词不会改变它；
+- 新语料的 `sentence` 已去掉空白 SPACE，偏移按这个最终词列表计算；不以 `raw_sentence` 或角色 `char_spans` 代替；
 - `JSONL行号` 不参与对齐：不同批次记录增删会让行号整体平移；
 - 三元组 `(目标物, 参照物, 动词)` 不参与 key，角色为空或 grounding 变化不会拆散同一条判定；
+- 旧 `target/reference/verb` 与新 `figure/ground/event` 只影响角色展示和 required 统计，不进入对齐 key；
 - 实际存在的 verdict 中 `extractable=None`（典型 limit/error；旧数据可能含逐词 no_llm）作为 `unknown` 参与统计，不跳过、不当成 `false`；真实 `no_llm` 记录 `verdicts=[]`，不产生比较行；
 - 同一 base 重复出现时按原始顺序配对；一侧多出/缺少时存在配对歧义，`summary.md` 会给出警告和相同判断数范围。
 
@@ -227,7 +244,9 @@ python analyze_tools/extract/compare_extract_verdicts.py \
 - 实际存在的 verdict 中，`extractable=None`（典型为 limit/error）导出为 `unknown`，不再跳过；
 - 真实 `no_llm` 记录是记录级状态，`screening.verdicts=[]`，只计入读取记录数，不产生 CSV 行，也不会从 grounding 候选补造 `unknown`；
 - 空文件或没有任何 verdict 的输入会成功写出仅含表头的 CSV（退出码 0）；
-- 目标物、参照物、动词来自 `localization_grounding.candidates[]`，按 `verdict.index == candidate.index` 对应；
+- 目标物、参照物、动词来自 `localization_grounding.candidates[]`，按 `verdict.index == candidate.index` 对应；新语料取 `figure/ground/event`，旧语料回退 `target/reference/verb`；
+- 新语料的 `event` 允许为合法 null；`动词` 列为空不自动代表 grounding 失败；
+- 导出 `角色齐全`（三项都非空）与 `必填角色满足`（只检查 candidate.requirements 中为 true 的角色）两个不同口径；缺 requirements 时 `必填角色满足` 为空，不当作不合格；
 - 同时导出 `方位词字符偏移`，供比较脚本稳定对齐；
 - 一行对应一个方位词判定，同一句可能有多行；
 - `--limit X` 只导出输入中的前 X 条语料（按 JSONL 记录计，不按 CSV 行计；空行不计数），
@@ -239,12 +258,20 @@ python analyze_tools/extract/compare_extract_verdicts.py \
 JSONL行号, 原句, 源文件, 方位词, 方位词下标, 方位词字符偏移,
 目标物, 参照物, 动词,
 模型判定, 判定理由, 判定来源, 整句筛选状态,
-extractable, grammatical, spatial_coherent, 逐词判定来源, 严格状态, 整句准入
+extractable, grammatical, spatial_coherent, 逐词判定来源, 严格状态, 整句准入,
+figure, ground, event, requirements, requirements_source,
+roles_complete, required_complete, extract_schema_version
 ```
 
 字段口径：
 
 - `模型判定` 仍是原始 `extractable` 三态 true/false/unknown；
+- `目标物/参照物/动词` 是旧展示列，分别来自 `figure/ground/event`；
+- `figure/ground/event` 是规范角色列，旧语料没有新字段时从旧角色回退；
+- `requirements` 保存该候选的必填角色布尔对象；`requirements_source` 为 `explicit`、`legacy` 或空串；
+- `roles_complete` 表示三项角色文本是否都非空；
+- `required_complete` 只检查 requirements 中为 true 的角色；空串表示无法确定（旧 CSV 或无 candidate），不是 false；
+- `extract_schema_version` 原样记录新语料的 `2.0`，旧语料留空；
 - `extractable`/`grammatical`/`spatial_coherent` 写小写 true/false，缺失写空串，
   不把 null 伪装成 false；
 - `判定来源` 为兼容列，缺失时回退到整句 `screening.source`；
@@ -306,6 +333,7 @@ python analyze_tools/extract/export_extract_verdicts_csv.py \
 
 ```bash
 python -m unittest discover -s tests -p "test_extract_analysis.py" -v
+python -m unittest discover -s tests -p "test_extract_analysis_v2.py" -v
 python -m unittest discover -s tests -p "test_cli_help.py" -v
 ```
 

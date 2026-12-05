@@ -11,8 +11,12 @@ CSV 行。CSV 同时写出方位词在拼接原句中的字符偏移，供比较
 影响）。
 
 目标物、参照物、动词来自 ``localization_grounding.candidates[]``，按
-``verdict.index == candidate.index`` 对应。混合判定的整句里，被判 false 的候选会被
-前序流程裁掉，或 grounding 本身失败（``candidates=[]``），此时角色留空，不猜测补全。
+``verdict.index == candidate.index`` 对应。新语料取 ``figure/ground/event``，
+旧语料回退 ``target/reference/verb``；``event`` 允许为合法 null。除旧展示列外，
+另导出 ``figure/ground/event``、``requirements``、``requirements_source``、
+``roles_complete``、``required_complete``、``extract_schema_version``，把“三项齐全”
+和“满足该规则 required”分开。混合判定的整句里，被判 false 的候选会被前序流程裁掉，
+或 grounding 本身失败（``candidates=[]``），此时角色留空，不猜测补全。
 
 除兼容列外，另导出可复算严格判定的字段：``extractable``、``grammatical``、
 ``spatial_coherent``、``逐词判定来源``、``严格状态``、``整句准入``。``模型判定`` 保持
@@ -55,6 +59,15 @@ import tempfile
 from typing import Any, Iterator
 
 if __package__:
+    from .grounding_fields import (
+        required_complete as required_complete_value,
+        requirements as role_requirements,
+        requirements_json,
+        role_words,
+        roles_complete,
+        schema_version,
+        selected_candidates,
+    )
     from .verdict_status import (
         judgement_eligible,
         record_screening_status,
@@ -62,6 +75,15 @@ if __package__:
     )
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from grounding_fields import (  # noqa: E402
+        required_complete as required_complete_value,
+        requirements as role_requirements,
+        requirements_json,
+        role_words,
+        roles_complete,
+        schema_version,
+        selected_candidates,
+    )
     from verdict_status import (  # noqa: E402
         judgement_eligible,
         record_screening_status,
@@ -94,6 +116,15 @@ CSV_COLUMNS = [
     "逐词判定来源",
     "严格状态",
     "整句准入",
+    # 以下为 v2 角色迁移追加列；旧列顺序不变，旧 CSV 不含这些列时按旧口径降级。
+    "figure",
+    "ground",
+    "event",
+    "requirements",
+    "requirements_source",
+    "roles_complete",
+    "required_complete",
+    "extract_schema_version",
 ]
 
 
@@ -218,15 +249,14 @@ def _verdict_rows(
     if not isinstance(verdicts, list):
         return
 
-    grounding = record.get("localization_grounding")
-    candidates = grounding.get("candidates") if isinstance(grounding, dict) else None
-    if not isinstance(candidates, list):
-        candidates = []
-    candidates_by_index = {
-        candidate["index"]: candidate
-        for candidate in candidates
-        if isinstance(candidate, dict) and "index" in candidate
-    }
+    try:
+        selected = selected_candidates(
+            record, where=f"{source} 第 {line_no} 行 "
+        )
+    except ValueError as exc:
+        raise ValueError(f"{exc}") from exc
+    candidates_by_index = {candidate["index"]: candidate for candidate in selected}
+    record_schema = schema_version(record)
 
     sentence = sentence_text(record.get("sentence"))
     source_file = _cell(record.get("source_file"))
@@ -259,6 +289,10 @@ def _verdict_rows(
             candidate = None
         if not isinstance(candidate, dict):
             candidate = {}
+        roles = role_words(candidate)
+        reqs, req_source = role_requirements(candidate, schema_version=record_schema)
+        role_complete = roles_complete(roles)
+        required_ok = required_complete_value(roles, reqs)
 
         yield {
             "JSONL行号": str(line_no),
@@ -273,9 +307,9 @@ def _verdict_rows(
                 record.get("source_file"),
                 line_no,
             ),
-            "目标物": _node_word(candidate.get("target")),
-            "参照物": _node_word(candidate.get("reference")),
-            "动词": _node_word(candidate.get("verb")),
+            "目标物": roles["figure"],
+            "参照物": roles["ground"],
+            "动词": roles["event"],
             "模型判定": verdict_text,
             "判定理由": _cell(verdict.get("reason")),
             "判定来源": _cell(verdict.get("source") or screening.get("source")),
@@ -287,6 +321,14 @@ def _verdict_rows(
             "逐词判定来源": _cell(verdict.get("source")),
             "严格状态": strict_verdict_state(verdict),
             "整句准入": "true" if eligible else "false",
+            "figure": roles["figure"],
+            "ground": roles["ground"],
+            "event": roles["event"],
+            "requirements": requirements_json(reqs),
+            "requirements_source": _cell(req_source),
+            "roles_complete": _bool_text(role_complete),
+            "required_complete": _bool_text(required_ok),
+            "extract_schema_version": record_schema,
         }
 
 
@@ -377,6 +419,14 @@ def export_jsonl_to_csv(
                             stats["rows_unknown"] += 1
                         else:
                             stats[f"verdict_{row['模型判定']}"] += 1
+                        if row["roles_complete"] == "true":
+                            stats["rows_roles_complete"] += 1
+                        if row["required_complete"] == "true":
+                            stats["rows_required_complete"] += 1
+                        elif row["required_complete"] == "false":
+                            stats["rows_required_incomplete"] += 1
+                        else:
+                            stats["rows_required_unknown"] += 1
                         stats[f"strict_{row['严格状态']}"] += 1
                         writer.writerow(row)
                         stats["rows_written"] += 1
