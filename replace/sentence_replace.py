@@ -34,9 +34,11 @@ def replacement_grounding(grounding: dict | None, index: int, replacement: str) 
         return None
     result = copy.deepcopy(grounding)
     result.update(word=replacement, index=index, source="mechanical_replacement")
-    for role in ("target", "reference", "verb"):
+    for role in ("target", "reference", "verb", "figure", "ground", "event"):
         if isinstance(result.get(role), dict) and result[role].get("index") == index:
             result[role]["word"] = replacement
+    # 机械替换后没有重新查 HowNet；不能把原 true 当成已重新验证。
+    result["hownet_reverified"] = False
     return result
 
 

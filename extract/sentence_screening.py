@@ -317,7 +317,8 @@ def build_item_content(
                 # b 侧（改写句）没有重新做三元组整理，a 侧标注只能当参考，不能当已确认事实。
                 role_label += "（属于原句；改写后未重新验证）"
             role_line = (
-                f"{role_label}（JSON，目标物/参照物/动词；趋向动词的动词允许为空）："
+                f"{role_label}（JSON；新语料使用 figure/ground/event，"
+                f"旧语料兼容 target/reference/verb；趋向动词的 event 允许为空）："
                 + json.dumps(candidates, ensure_ascii=False, sort_keys=True)
                 + "\n"
             )

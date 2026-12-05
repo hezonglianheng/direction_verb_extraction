@@ -18,9 +18,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "示例：\n"
-            "  python -m extract input.jsonl -f config_files/direction/direction_expressions.json5 --no-llm-screen\n"
-            "  python -m extract input_dir -f config_files/localization/localization_expressions.json5 "
-            "-f config_files/direction/direction_expressions.json5 -o multi -t results\n"
+            "  python -m extract input.jsonl -f config_files/direction/dependency_rules.json5 --no-llm-screen\n"
+            "  python -m extract input_dir -f config_files/localization/dependency_rules.json5 "
+            "-f config_files/direction/dependency_rules.json5 -o multi -t results\n"
         ),
     )
     parser.add_argument("src_path", type=str, help="输入文件或目录路径；传目录时读取其中的 *.jsonl")
@@ -28,8 +28,9 @@ def build_parser() -> argparse.ArgumentParser:
         "-f", "--filter_config_path", action="append", type=str, default=None,
         help="筛选配置文件路径，可重复传入（也可用逗号分隔）以同时运行多套规则；"
         "必须显式指定（两套规则的研究口径不同，不默认替你选）："
-        "config_files/direction/direction_expressions.json5（趋向动词）或 "
-        "config_files/localization/localization_expressions.json5（方位词）",
+        "config_files/direction/dependency_rules.json5（趋向动词）或 "
+        "config_files/localization/dependency_rules.json5（方位词）。"
+        "旧 *_expressions.json5 需显式加 --nlp-backend ltp",
     )
     parser.add_argument(
         "-v", "--vocab_config_path", action="append", type=str, default=None,
@@ -98,6 +99,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"跨文件句子去重窗口：只记住最近多少个词表初筛后的唯一句哈希，0=关闭。"
         f"默认 {config.SENTENCE_DEDUP_WINDOW}，约 20–30MiB；窗口越大去重越彻底、内存越高",
     )
+    parser.add_argument(
+        "--nlp-backend", choices=("stanza", "spacy", "ltp"), default=None,
+        help="句法后端；默认取 config.NLP_BACKEND（stanza）。旧 LTP/SDP 规则需显式 ltp",
+    )
+    parser.add_argument("--nlp-device", default=None, help="后端设备，如 cpu / cuda:0")
+    parser.add_argument("--split-config", default=None, help="分词修正 JSON5 配置路径")
+    parser.add_argument("--input-max-chars", type=int, default=None, help="预分块字符上限，默认 5000")
+    parser.add_argument("--spacy-model", default=None, help="spaCy 模型名，默认 zh_core_web_sm")
+    parser.add_argument("--stanza-model-dir", default=None, help="Stanza 模型目录")
+    parser.add_argument("--stanza-lang", default=None, help="Stanza 语言代码，默认 zh-hans")
     return parser
 
 
@@ -109,6 +120,19 @@ def main(argv=None):
     args = parse_args(argv)
     # 解析成功后才导入业务模块：--help / 参数错误不会加载 LTP、torch 等重依赖。
     from extract import sentence_extract
+    extra = {}
+    for key in (
+        "nlp_backend",
+        "nlp_device",
+        "split_config",
+        "input_max_chars",
+        "spacy_model",
+        "stanza_model_dir",
+        "stanza_lang",
+    ):
+        value = getattr(args, key)
+        if value is not None:
+            extra[key] = value
     return sentence_extract.main(
         args.src_path,
         args.tgt_path,
@@ -123,6 +147,7 @@ def main(argv=None):
         extract_workers=args.extract_workers,
         filter_workers=args.filter_workers,
         sentence_dedup_window=args.sentence_dedup_window,
+        **extra,
     )
 
 

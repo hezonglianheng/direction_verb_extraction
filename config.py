@@ -455,6 +455,27 @@ LTP_MODEL_PATH = os.environ.get("LTP_MODEL_PATH") or str(_PROJECT_ROOT / "LTP_mo
 故新克隆的仓库需自行将模型放置于 config.py 同级目录），如需加载其他本地或线上模型，
 可修改此值或设置 LTP_MODEL_PATH 环境变量。必须是 str：LTP() 内部会调用 .split("@")，不支持 Path。"""
 
+# ---- Stanza 句法分析（analyze_tools/stanza_analysis）----
+STANZA_MODEL_DIR = os.environ.get("STANZA_MODEL_DIR") or str(
+    _PROJECT_ROOT / "stanza_models"
+)
+"""Stanza 模型的下载与加载目录，默认项目根目录下的 stanza_models/。
+
+`analyze_tools/stanza_analysis/analyze_stanza.py` 的 --download-model 和常规分析
+都以本变量为默认模型目录；也可用 STANZA_MODEL_DIR 环境变量覆盖。该目录已在
+.gitignore 中忽略，不随仓库提交。"""
+
+# ---- HanLP 句法分析（analyze_tools/hanlp_analysis）----
+HANLP_MODEL_DIR = os.environ.get("HANLP_MODEL_DIR") or str(
+    _PROJECT_ROOT / "hanlp_models"
+)
+"""HanLP 模型的缓存根目录，默认项目根目录下的 hanlp_models/。
+
+根目录 `download_hanlp_models.py` 会把该目录写入 HANLP_HOME；分析工具的
+`--download-model` 委托该脚本，常规分析也以它为模型根目录。也可用 HANLP_MODEL_DIR
+环境变量覆盖。该目录已在 .gitignore 中忽略，不随仓库提交；不同语言的模型会缓存在
+其下的 `mtl/<模型名>/`。"""
+
 LTP_DEVICE = "cpu"
 """LTP 推理设备：cpu / gpu / gpu:N / cuda / cuda:N / auto。默认 cpu。
 
@@ -491,3 +512,32 @@ SDP = "sdp"
 """语义依存分析树"""
 SDPG = "sdpg"
 """语义依存分析图"""
+
+# ---- 新句法后端（extract 迁移）----
+# 生产新链路默认 Stanza；旧 LTP 入口需要显式 --nlp-backend ltp。
+NLP_BACKEND = os.environ.get("EXTRACT_NLP_BACKEND") or "stanza"
+"""默认句法后端：stanza / spacy。缺省不是 ltp。"""
+NLP_DEVICE = "cpu"
+"""后端推理设备：cpu / cuda / cuda:N / auto。"""
+NLP_INPUT_MAX_CHARS = 5000
+"""预分块结果上限；超限块丢弃并报告，不等同于句长上限。"""
+NLP_WORKERS = 1
+"""NLP 推理执行者数量；默认单实例串行。"""
+NLP_PREFETCH_BATCHES = 1
+"""在 LLM/规则筛选期间允许预取的 NLP 批次数。"""
+NLP_BATCH_SIZE = 32
+"""后端批处理大小。"""
+STANZA_LANG = "zh-hans"
+"""Stanza 语言代码。"""
+STANZA_PACKAGE = "default"
+"""Stanza package 名称；实际解析到的处理器会写入签名。"""
+SPACY_MODEL = "zh_core_web_sm"
+"""spaCy 中文模型名；仅 spaCy 后端需要。"""
+TOKEN_SPLIT_CONFIG = "config_files/tokenization/locative_splits.json5"
+"""分词修正/保护词配置。"""
+HOWNET_WORD_CACHE_MAX_SIZE = 10000
+"""HowNet 词级缓存上限。"""
+HOWNET_ANCESTOR_CACHE_MAX_SIZE = 10000
+"""HowNet 义原祖先路径缓存上限。"""
+EXTRACT_SCHEMA_VERSION = "2.0"
+"""新语料记录 schema 版本。"""

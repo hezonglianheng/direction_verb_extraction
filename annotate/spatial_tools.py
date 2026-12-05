@@ -1082,15 +1082,27 @@ def select_grounding(record: dict, index, word: str | None = None) -> dict | Non
             matched.append(candidate)
     if not matched:
         return None
+    from spatial_records import normalize_grounding
+
+    normalized = normalize_grounding(matched[0])
+    figure = normalized.get("figure")
+    ground = normalized.get("ground")
+    event = normalized.get("event")
     return {
-        "index": matched[0].get("index"),
-        "word": matched[0].get("word"),
-        "keep": matched[0].get("keep"),
-        "target": matched[0].get("target") or None,
-        "reference": matched[0].get("reference") or None,
-        "verb": matched[0].get("verb") or None,
+        "index": normalized.get("index"),
+        "word": normalized.get("word"),
+        "keep": normalized.get("keep", True),
+        "target": normalized.get("target") or figure,
+        "reference": normalized.get("reference") or ground,
+        "verb": normalized.get("verb") or event,
+        "figure": figure,
+        "ground": ground,
+        "event": event,
         # 趋向动词允许独立作谓语；这里把「合法无动词」与「未识别」分开交给下游措辞。
-        "verb_optional": bool(matched[0].get("verb_optional")),
+        "verb_optional": bool(
+            normalized.get("verb_optional")
+            or (normalized.get("requirements") or {}).get("event") is False
+        ),
         "ambiguous": len(matched) > 1,
     }
 

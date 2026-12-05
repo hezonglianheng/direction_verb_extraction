@@ -1,0 +1,111 @@
+{
+    "schema_version": "2.0",
+    "kind": "direction",
+    "anchors": {
+        "vocab_file": "config_files/direction/direction_vocab.json5",
+        "upos": ["VERB"]
+    },
+    "backends": {
+        "stanza": {
+            "rules": [
+                {
+                    "id": "direction_verb_as_complement",
+                    // 跑 + 进 + 教室（只有在外部拆词把「跑进」拆成两个 token 时才成立）：
+                    // 进 <- 跑 -> 他；进 -> 教室
+                    "variants": [
+                        {
+                            "id": "manner_event",
+                            "pattern": [
+                                {"RIGHT_ID": "anchor", "RIGHT_ATTRS": {}},
+                                {
+                                    "LEFT_ID": "anchor",
+                                    "REL_OP": "<",
+                                    "RIGHT_ID": "event",
+                                    "RIGHT_ATTRS": {"POS": {"IN": ["VERB"]}}
+                                },
+                                {
+                                    "LEFT_ID": "event",
+                                    "REL_OP": ">",
+                                    "RIGHT_ID": "figure",
+                                    "RIGHT_ATTRS": {"DEP": "nsubj"}
+                                },
+                                {
+                                    "LEFT_ID": "anchor",
+                                    "REL_OP": ">",
+                                    "RIGHT_ID": "ground",
+                                    "RIGHT_ATTRS": {"DEP": {"IN": ["obj", "iobj", "obl"]}}
+                                }
+                            ],
+                            "roles": {
+                                "figure": {"node": "figure"},
+                                "ground": {"node": "ground"},
+                                "event": {"node": "event"}
+                            }
+                        }
+                    ]
+                },
+                {
+                    "id": "direction_verb_as_center",
+                    // 他进教室：进 -> 他（nsubj）；进 -> 教室（obj）
+                    "variants": [
+                        {
+                            "id": "object_goal",
+                            "pattern": [
+                                {"RIGHT_ID": "anchor", "RIGHT_ATTRS": {}},
+                                {
+                                    "LEFT_ID": "anchor",
+                                    "REL_OP": ">",
+                                    "RIGHT_ID": "figure",
+                                    "RIGHT_ATTRS": {"DEP": "nsubj"}
+                                },
+                                {
+                                    "LEFT_ID": "anchor",
+                                    "REL_OP": ">",
+                                    "RIGHT_ID": "ground",
+                                    "RIGHT_ATTRS": {"DEP": {"IN": ["obj", "iobj", "obl"]}}
+                                }
+                            ],
+                            "roles": {
+                                "figure": {"node": "figure"},
+                                "ground": {"node": "ground"},
+                                "event": {"node": null, "required": false}
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        "spacy": {
+            "rules": [
+                {
+                    "id": "direction_verb_as_center",
+                    "variants": [
+                        {
+                            "id": "object_goal",
+                            "pattern": [
+                                {"RIGHT_ID": "anchor", "RIGHT_ATTRS": {}},
+                                {
+                                    "LEFT_ID": "anchor",
+                                    "REL_OP": ">",
+                                    "RIGHT_ID": "figure",
+                                    "RIGHT_ATTRS": {"DEP": "nsubj"}
+                                },
+                                {
+                                    "LEFT_ID": "anchor",
+                                    "REL_OP": ">",
+                                    "RIGHT_ID": "ground",
+                                    "RIGHT_ATTRS": {"DEP": {"IN": ["obj", "dobj", "iobj", "obl"]}}
+                                }
+                            ],
+                            "roles": {
+                                "figure": {"node": "figure"},
+                                "ground": {"node": "ground"},
+                                "event": {"node": null, "required": false}
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

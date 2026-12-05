@@ -1,73 +1,171 @@
 # encoding: utf8
 
-"""文本 → 句子：在 StnSplit 的句子切分之外，再按各种空格/不可见分隔符切分。
+"""文本 → 预分块 → 句子候选。
 
-为什么要有这一层（而不是在两个入口各写一份 ``StnSplit().split()``）：
-    entry_in_linux / entry_in_win 原本各有一份 ``get_sentences_list``，两份只差平台，
-    切句口径却必须一致——否则同一份原始语料在 Windows 与 Linux 上会产出不同的句子集合，
-    后续筛选与语料 id 都对不上。切分规则（尤其是新增的空白符集合）收在这里一处真源。
+这一层只做纯文本工作，不导入 LTP/Stanza/spaCy/torch：
 
-切分顺序：
-    1. ``ltp.StnSplit.split`` 按句末标点切；
-    2. 每一段再按 ``WHITESPACE_RE`` 切开。``\\s`` 已覆盖普通空格、制表、换行、回车、
-       垂直制表、换页；下面再把 Unicode 里各类"看起来是空白但不被 ``\\s`` 认"的字符补上：
-       不换行空格、窄不换行空格、表意空格、零宽空格/连接符、BOM、蒙古文元音分隔符等。
-    3. 逐段 strip；空段丢弃。
+1. 先按换行（CRLF/CR/LF/U+2028/U+2029）划段；
+2. 段内按句号、叹号、问号、省略号预分块；
+3. 终止符后的连续右引号/闭合括号附在前一块；
+4. 5000 字符上限只作用于预分块结果，超限块产生拒绝事件，不硬切；
+5. 后端分句后的独立句长过滤仍由 :func:`sentence_allowed` 负责。
 
-长度过滤放在 strip 之后：旧实现先按含首尾空白的长度过滤再 strip，一段刚好卡在长度下界
-的句子会被首尾空白"撑"过去或"撑"出界，口径不稳定。先 strip 再判长度，结果与空白无关。
-
-这一层不 import sentenceTable / torch，只 import ltp（StnSplit 是原生扩展，本身很轻）。
+``split_sentences`` 保留旧的字符串列表外观，供历史调用方与 spawn 测试使用。
 """
 
-import re
-import threading
-from typing import Iterable
+from __future__ import annotations
 
-from ltp import StnSplit
+import re
+from typing import Iterable, Iterator
 
 import config
+from syntax_backend.types import SourceRef, TextBlock
 
 WHITESPACE_RE = re.compile(
     "["
-    r"\s"  # 普通空白：空格、\t、\n、\r、\v、\f
-    "\u00a0"  # NO-BREAK SPACE
-    "\u1680"  # OGHAM SPACE MARK
-    "\u180e"  # MONGOLIAN VOWEL SEPARATOR
-    "\u2000-\u200a"  # EN QUAD ... HAIR SPACE
-    "\u2028\u2029"  # LINE / PARAGRAPH SEPARATOR
-    "\u202f"  # NARROW NO-BREAK SPACE
-    "\u205f"  # MEDIUM MATHEMATICAL SPACE
-    "\u2060"  # WORD JOINER（常被当成零宽空格）
-    "\u3000"  # IDEOGRAPHIC SPACE（中文全角空格）
-    "\u200b-\u200d"  # ZERO WIDTH SPACE / NON-JOINER / JOINER
-    "\ufeff"  # BOM（常出现在文本拼接处）
+    r"\s"
+    "\u00a0"
+    "\u1680"
+    "\u180e"
+    "\u2000-\u200a"
+    "\u2028\u2029"
+    "\u202f"
+    "\u205f"
+    "\u2060"
+    "\u3000"
+    "\u200b-\u200d"
+    "\ufeff"
     "]+"
 )
-"""切分用的空白/不可见分隔符集合。"""
+"""旧的空白集合，仅保留给需要同一口径的调用方；新预分块不再按空白切句。"""
 
-_THREAD_LOCAL = threading.local()
-"""每个线程一份 StnSplit：切句可能在抽取线程池里并发调用
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n|\u2028|\u2029")
+_TERMINATORS = frozenset("。！？!?")
+_CLOSERS = frozenset(
+    "\"'”’）)】》」』〕］｝}]〉"
+)
+_MISSING_MARKER = "【【【缺文】】】"
 
-StnSplit 是原生扩展对象；共享一份要赌它无内部状态。每线程一份的代价可以忽略（构造很轻），
-换来的是并发切句不依赖对第三方实现的线程安全假设。
-"""
+
+def _strip_span(text: str, start: int, end: int) -> tuple[int, int]:
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return start, end
 
 
-def _splitter() -> StnSplit:
-    splitter = getattr(_THREAD_LOCAL, "splitter", None)
-    if splitter is None:
-        splitter = StnSplit()
-        _THREAD_LOCAL.splitter = splitter
-    return splitter
+def _split_line(text: str, line_start: int, line_end: int) -> Iterator[tuple[int, int]]:
+    """把一段没有换行的文本按终止符切开，返回半开区间。"""
+    cursor = line_start
+    index = line_start
+    while index < line_end:
+        char = text[index]
+        end: int | None = None
+        if char in _TERMINATORS:
+            end = index + 1
+            # 连续的终止符（？！、？！？等）作为同一个边界。
+            while end < line_end and text[end] in _TERMINATORS:
+                end += 1
+        elif char == "…":
+            end = index + 1
+            while end < line_end and text[end] == "…":
+                end += 1
+        elif char == ".":
+            run_end = index
+            while run_end < line_end and text[run_end] == ".":
+                run_end += 1
+            if run_end - index >= 3:
+                end = run_end
+        if end is None:
+            index += 1
+            continue
+
+        # 终止符后的连续闭引号/闭合括号属于前一块。
+        while end < line_end and text[end] in _CLOSERS:
+            end += 1
+        yield cursor, end
+        cursor = end
+        index = end
+
+    if cursor < line_end:
+        yield cursor, line_end
+
+
+def iter_preblocks(
+    text: str,
+    source: SourceRef,
+    max_chars: int | None = None,
+) -> Iterator[TextBlock | dict]:
+    """产出 ``TextBlock`` 或 ``scope='preblock'`` 的拒绝事件。
+
+    超限判断在附加终止符/闭合字符并 strip 之后进行；超限块不送神经分句，
+    也不连带丢弃其他块。
+    """
+    limit = int(config.NLP_INPUT_MAX_CHARS if max_chars is None else max_chars)
+    article = text or ""
+    block_no = 0
+
+    # 用 split 保留每段起点，避免重复正文时用 find() 定位错位。
+    line_start = 0
+    lines: list[tuple[int, int]] = []
+    for match in _LINE_BREAK_RE.finditer(article):
+        lines.append((line_start, match.start()))
+        line_start = match.end()
+    lines.append((line_start, len(article)))
+
+    for raw_start, raw_end in lines:
+        for start, end in _split_line(article, raw_start, raw_end):
+            start, end = _strip_span(article, start, end)
+            if start >= end:
+                continue
+            piece = article[start:end]
+            if limit > 0 and len(piece) > limit:
+                yield {
+                    "scope": "preblock",
+                    "status": "rejected",
+                    "reason": "oversized_preblock",
+                    "source": source,
+                    "article_span": (start, end),
+                    "block_no": block_no,
+                    "length": len(piece),
+                    "preview": piece[:256],
+                }
+                block_no += 1
+                continue
+            yield TextBlock(
+                source=source,
+                text=piece,
+                article_span=(start, end),
+                block_no=block_no,
+            )
+            block_no += 1
+
+
+def preblock_texts(text: str) -> list[str]:
+    """测试/调试用包装：只返回块文本。"""
+    source = SourceRef(source_file="<memory>", source_line_no=0)
+    return [block.text for block in iter_preblocks(text, source) if isinstance(block, TextBlock)]
+
+
+def sentence_allowed(text: str, lower: int, upper: int) -> tuple[bool, str | None]:
+    """独立于 5000 预分块上限的最终句长/字符过滤。"""
+    sentence = (text or "").strip()
+    if not sentence:
+        return False, "empty"
+    if len(sentence) < lower:
+        return False, "too_short"
+    if len(sentence) > upper:
+        return False, "too_long"
+    if not (sentence.isascii() or re.search(r"[\u4e00-\u9fff]", sentence)):
+        return False, "no_chinese"
+    if _MISSING_MARKER in sentence:
+        return False, "missing_text"
+    return True, None
 
 
 def filter_by_vocab(sentences: Iterable[str], vocabs: Iterable[str] | None) -> list[str]:
-    """按初筛词表做子串筛选；词表为空/None 时原样返回。
-
-    入口把词表初筛从切句工作线程挪到消费线程（为了统计「初筛前读入总数」）后，
-    必须和 ``split_sentences`` 共用同一份匹配口径，避免两处子串判断慢慢漂移。
-    """
+    """按初筛词表做子串筛选；词表为空/None 时原样返回。"""
     vocab_list = list(vocabs or ())
     if not vocab_list:
         return list(sentences)
@@ -81,36 +179,18 @@ def split_sentences(
     lower_bound: int | None = None,
     upper_bound: int | None = None,
 ) -> list[str]:
-    """把一篇文本切成句子：先按句末标点，再按各种空格/不可见分隔符。
+    """兼容外观：预分块 + 最终句长过滤 + 词表初筛。
 
-    Args:
-        article: 原始文本（语料 jsonl 的 ``content`` 字段）。
-        vocabs: 初筛词表；给了就只保留至少包含其中一个词（子串）的片段。
-        lower_bound: 句子长度下界（字符数），默认 ``config.SENTENCE_LEN_LOWER_BOUND``。
-        upper_bound: 句子长度上界（字符数），默认 ``config.SENTENCE_LEN_UPPER_BOUND``。
-
-    Returns:
-        list[str]: 已 strip、已过滤空串、已按长度/中文内容/占位符/词表过滤的句子。
+    与旧实现不同，普通空格/制表符不再一律切开；它们由后端作为句子内部空白处理。
     """
     lower = config.SENTENCE_LEN_LOWER_BOUND if lower_bound is None else lower_bound
     upper = config.SENTENCE_LEN_UPPER_BOUND if upper_bound is None else upper_bound
-
-    pieces: list[str] = []
-    for chunk in _splitter().split(article or ""):
-        # 句末标点切出来的段落里仍可能夹着换行、全角空格、制表等：每一段都要再切
-        pieces.extend(WHITESPACE_RE.split(chunk))
-
+    source = SourceRef(source_file="<memory>", source_line_no=0)
     sentences: list[str] = []
-    for piece in pieces:
-        sentence = piece.strip()
-        if not sentence:
+    for block in iter_preblocks(article or "", source):
+        if not isinstance(block, TextBlock):
             continue
-        if not (lower <= len(sentence) <= upper):
-            continue
-        # 与旧口径一致：纯 ASCII 或含汉字才留下
-        if not (sentence.isascii() or re.search(r"[\u4e00-\u9fff]", sentence)):
-            continue
-        if "【【【缺文】】】" in sentence:
-            continue
-        sentences.append(sentence)
+        allowed, _reason = sentence_allowed(block.text, lower, upper)
+        if allowed:
+            sentences.append(block.text)
     return filter_by_vocab(sentences, vocabs)

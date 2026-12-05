@@ -590,8 +590,19 @@ class PhysicalGate:
                 "请先运行 OpenHowNet.download() 或补齐数据"
             )
         self.hownet = hownet
-        self._word_cache: dict[tuple[str, frozenset[str]], dict[str, Any]] = {}
-        self._ancestor_cache: dict[tuple[str, frozenset[str]], list[str] | None] = {}
+        from collections import OrderedDict
+
+        self._word_cache: OrderedDict[tuple[str, frozenset[str]], dict[str, Any]] = OrderedDict()
+        self._ancestor_cache: OrderedDict[tuple[str, frozenset[str]], list[str] | None] = OrderedDict()
+        self._word_cache_limit = 10000
+        self._ancestor_cache_limit = 10000
+        try:
+            import config
+
+            self._word_cache_limit = int(config.HOWNET_WORD_CACHE_MAX_SIZE)
+            self._ancestor_cache_limit = int(config.HOWNET_ANCESTOR_CACHE_MAX_SIZE)
+        except Exception:  # noqa: BLE001 —— 配置不可用时退回有界默认值
+            pass
 
     def _path_to_root(self, sememe, roots: frozenset[str]) -> list[str] | None:
         """从一个义原沿 hypernym 向上找 ``roots`` 之一，返回路径（含起点与根）"""
@@ -599,6 +610,7 @@ class PhysicalGate:
         cache_key = (start, roots)
         cached = self._ancestor_cache.get(cache_key, ...)
         if cached is not ...:
+            self._ancestor_cache.move_to_end(cache_key)
             return cached
         queue: list[tuple[Any, list[str]]] = [(sememe, [])]
         seen: set[str] = set()
@@ -611,11 +623,18 @@ class PhysicalGate:
             current_path = path + [key]
             if key in roots:
                 self._ancestor_cache[cache_key] = current_path
+                self._trim_cache(self._ancestor_cache, self._ancestor_cache_limit)
                 return current_path
             for parent in current.related_sememes.get("hypernym", []):
                 queue.append((parent, current_path))
         self._ancestor_cache[cache_key] = None
+        self._trim_cache(self._ancestor_cache, self._ancestor_cache_limit)
         return None
+
+    @staticmethod
+    def _trim_cache(cache: Any, limit: int) -> None:
+        while limit > 0 and len(cache) > limit:
+            cache.popitem(last=False)
 
     def _check(self, word: Any, roots: frozenset[str], prefix: str) -> dict[str, Any]:
         """按给定根义原检查一个词；失败原因用 ``<prefix>_no_sense`` / ``<prefix>_not_physical``。"""
@@ -623,6 +642,7 @@ class PhysicalGate:
         cache_key = (text, roots)
         cached = self._word_cache.get(cache_key)
         if cached is not None:
+            self._word_cache.move_to_end(cache_key)
             return dict(cached)
         if not text:
             result = {
@@ -632,7 +652,7 @@ class PhysicalGate:
                 "sememe": None,
                 "path": [],
             }
-            self._word_cache[cache_key] = result
+            self._remember_word(cache_key, result)
             return dict(result)
 
         try:
@@ -645,7 +665,7 @@ class PhysicalGate:
                     "sememe": None,
                     "path": [],
                 }
-                self._word_cache[cache_key] = result
+                self._remember_word(cache_key, result)
                 return dict(result)
 
             for sense in senses:
@@ -659,7 +679,7 @@ class PhysicalGate:
                             "sememe": sememe.en_zh,
                             "path": path,
                         }
-                        self._word_cache[cache_key] = result
+                        self._remember_word(cache_key, result)
                         return dict(result)
         except HowNetUnavailable:
             raise
@@ -673,8 +693,12 @@ class PhysicalGate:
             "sememe": None,
             "path": [],
         }
-        self._word_cache[cache_key] = result
+        self._remember_word(cache_key, result)
         return dict(result)
+
+    def _remember_word(self, cache_key: Any, result: dict[str, Any]) -> None:
+        self._word_cache[cache_key] = result
+        self._trim_cache(self._word_cache, self._word_cache_limit)
 
     def check(self, word: Any) -> dict[str, Any]:
         """参照物检查：`physical|物质` 或 `place|地方` / `InstitutePlace|场所` 均通过。"""

@@ -16,13 +16,17 @@ dependencies = [
     "httpx[socks]>=0.28,<0.29",
     "requests>=2.32,<3",
     "tqdm>=4.67,<5",
-
+    # 离线句法分析 / SVG 绘图（analyze_tools/stanza_analysis、hanlp_analysis）
+    "stanza>=1.14,<1.15",
+    "hanlp==2.1.5",
+    "matplotlib>=3.11,<3.12",
     # Agent / 图
     "langchain>=1.4,<2",
     "langchain-core>=1.6,<2",
     "langgraph>=1.2,<2",
     "deepagents>=0.7,<0.8",
     "openrouter>=0.11,<0.12",
+    "spacy>=3.8,<3.9",
 ]
 
 [project.optional-dependencies]

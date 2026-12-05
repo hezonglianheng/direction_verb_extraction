@@ -118,6 +118,11 @@ def derive_vocab(expressions: str | Path, prefixes: tuple[str, ...] | None) -> t
         tuple[set[str], list[str]]: (目标词表, 词表来自哪些键)。词表为空时抛错列出实际有哪些键，
             因为多半是配置改名了，报错要足以让人当场改对 CORPUS_SPECS。
     """
+    if str(expressions).endswith("dependency_rules.json5"):
+        from extract.rule_config import load_rule_set
+
+        rule_set = load_rule_set(expressions)
+        return set(rule_set.anchors.words), ["anchors"]
     config_data = FilterGenerator(str(expressions)).load_config()
     found: dict[str, set[str]] = {}
     _walk_vocab(config_data, "root", 0, prefixes, found)

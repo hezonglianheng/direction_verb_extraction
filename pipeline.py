@@ -723,7 +723,7 @@ def build_commands(args) -> list[tuple[str, list[str]]]:
         if not inputs:
             raise ValueError(f"输入目录没有 JSONL 文件：{source}")
         filter_config = Path(
-            args.filter_config or ROOT / "config_files" / suffix / f"{suffix}_expressions.json5"
+            args.filter_config or ROOT / "config_files" / suffix / "dependency_rules.json5"
         ).resolve()
         if not filter_config.is_file():
             raise ValueError(f"找不到提取规则文件：{filter_config}")

@@ -125,6 +125,95 @@ def _resolve_output_paths(tgt_path: str, families: list[str], out_name: str | No
     return [tgt / f"filtered_sentences_{family}.jsonl" for family in families]
 
 
+def _run_new_backend(
+    src_path: str,
+    tgt_path: str,
+    filter_configs: list[str],
+    vocab_configs: list[str],
+    out_name: str | None,
+    *,
+    screen_llm: bool,
+    screen_model: str,
+    screen_workers: int | None,
+    screen_batch_size: int | None,
+    screen_kind: str | None,
+    sentence_dedup_window: int | None,
+    nlp_device: str | None,
+    split_config: str | None,
+    input_max_chars: int | None,
+    spacy_model: str | None,
+    stanza_model_dir: str | None,
+    stanza_lang: str | None,
+):
+    """新链路：外部依赖规则 + Stanza/spaCy 后端。"""
+    from dataclasses import replace
+
+    from extract import runner
+    from extract.rule_config import RuleConfigError, load_rule_set
+
+    rule_sets = [load_rule_set(path) for path in filter_configs]
+    families: list[str] = []
+    for rule_set, path in zip(rule_sets, filter_configs):
+        families.append(rule_set.kind)
+    if len(set(families)) != len(families):
+        raise RuleConfigError(
+            f"多套规则产生重复 family 名 {families}；新链路下请只运行一类或分别指定输出"
+        )
+
+    if vocab_configs:
+        vocabs = sorted(
+            {word for path in vocab_configs for word in sentenceFilters.load_vocab_file(path)}
+        )
+    else:
+        vocabs = sorted({word for rule_set in rule_sets for word in rule_set.anchors.words})
+
+    output_paths = _resolve_output_paths(tgt_path, families, out_name)
+    screeners: dict[str, Any] = {}
+    for rule_set, path, family in zip(rule_sets, filter_configs, families):
+        kind = screen_kind or (
+            "方位词" if rule_set.kind == "localization" else "趋向动词"
+        )
+        screeners[family] = sentence_screening.SentenceScreener(
+            family=family,
+            config_path=path,
+            model_key=screen_model,
+            llm=screen_llm,
+            workers=screen_workers,
+            batch_size=screen_batch_size,
+            kind=kind,
+        )
+        screeners[family].warm()
+
+    settings = runner._settings_from_config(
+        {
+            "device": nlp_device,
+            "model_name": spacy_model,
+            "model_dir": stanza_model_dir,
+            "language": stanza_lang,
+        }
+    )
+    split_path = split_config or config.TOKEN_SPLIT_CONFIG
+    split_cfg = runner.load_split_config(split_path)
+    print(f"[句法后端] {settings.backend} / {settings.device}")
+    stats = runner.run_extraction(
+        src_path,
+        filter_configs,
+        [str(path) for path in output_paths],
+        vocabs,
+        settings=settings,
+        split_cfg=split_cfg,
+        screeners=screeners,
+        dedup_window=sentence_dedup_window,
+        input_max_chars=input_max_chars,
+    )
+    print(
+        f"[提取漏斗] 句子 {stats.get('sentences', 0)}，锚点 {stats.get('anchors', 0)}，"
+        f"选中 {stats.get('selected_anchors', 0)}，拒绝 {stats.get('rejected_anchors', 0)}，"
+        f"写出 {stats.get('written_sentences', 0)}"
+    )
+    return stats
+
+
 def main(
     src_path: str,
     tgt_path: str = ".",
@@ -141,6 +230,13 @@ def main(
     filter_workers: int = config.FILTER_WORKERS,
     sentence_dedup_window: int | None = None,
     log_dir: str | None = None,
+    nlp_backend: str | None = None,
+    nlp_device: str | None = None,
+    split_config: str | None = None,
+    input_max_chars: int | None = None,
+    spacy_model: str | None = None,
+    stanza_model_dir: str | None = None,
+    stanza_lang: str | None = None,
 ):
     """提取语料中包含指定语言现象的句子
 
@@ -170,7 +266,7 @@ def main(
         # 免得「按默认跑」变成一次必然失败、却看不出该选哪个的 FileNotFoundError（E2）
         candidates = sorted(
             p.relative_to(Path(config._PROJECT_ROOT) / "config_files").as_posix()
-            for p in (Path(config._PROJECT_ROOT) / "config_files").glob("*/*_expressions.json5")
+            for p in (Path(config._PROJECT_ROOT) / "config_files").glob("*/dependency_rules.json5")
         )
         raise ValueError(
             "必须用 -f/--filter_config_path 指定筛选配置（方位词与趋向动词是两套不同的规则）："
@@ -190,6 +286,39 @@ def main(
     sentence_dedup_window = int(sentence_dedup_window)
     if sentence_dedup_window < 0:
         raise ValueError("--sentence-dedup-window 不能为负数；0 表示关闭句子去重")
+
+    backend = str(nlp_backend or config.NLP_BACKEND or "stanza").lower()
+    if backend not in {"stanza", "spacy", "ltp"}:
+        raise ValueError(f"未知 --nlp-backend {backend!r}；可选 stanza、spacy、ltp")
+
+    if backend == "ltp":
+        # 显式旧链路：让当前进程与 spawn 子进程都用旧缓存实现。
+        import os
+
+        os.environ["EXTRACT_NLP_BACKEND"] = "ltp"
+        sentenceFilters.cache = sentenceFilters.SentenceTaskCache(legacy_ltp=True)
+        print("[弃用提示] --nlp-backend ltp 使用旧 LTP/SDP 链路；新语料请使用 stanza/spacy。")
+    else:
+        _run_new_backend(
+            src_path,
+            tgt_path,
+            filter_configs,
+            vocab_configs,
+            out_name,
+            screen_llm=screen_llm,
+            screen_model=screen_model,
+            screen_workers=screen_workers,
+            screen_batch_size=screen_batch_size,
+            screen_kind=screen_kind,
+            sentence_dedup_window=sentence_dedup_window,
+            nlp_device=nlp_device,
+            split_config=split_config,
+            input_max_chars=input_max_chars,
+            spacy_model=spacy_model,
+            stanza_model_dir=stanza_model_dir,
+            stanza_lang=stanza_lang,
+        )
+        return None
 
     generators = [sentenceFilters.FilterGenerator(path) for path in filter_configs]
     families = [generator.family_name for generator in generators]
